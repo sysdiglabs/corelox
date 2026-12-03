@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "corelox"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "corelox-parser",
  "zyn",
@@ -12,7 +12,7 @@ dependencies = [
 
 [[package]]
 name = "corelox-parser"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "zyn",
 ]
