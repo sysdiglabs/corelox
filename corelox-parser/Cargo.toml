@@ -1,6 +1,6 @@
 [package]
 name = "corelox-parser"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "CO-RE relocations: struct parser"
 license = "MIT"

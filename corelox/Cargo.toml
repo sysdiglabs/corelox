@@ -1,6 +1,6 @@
 [package]
 name = "corelox"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "CO-RE relocations: proc macro"
 license = "MIT"
@@ -10,5 +10,5 @@ repository = "https://github.com/sysdiglabs/corelox"
 proc-macro = true
 
 [dependencies]
-corelox-parser = { version = "0.1.0", path = "../corelox-parser" }
+corelox-parser = { version = "0.1.1", path = "../corelox-parser" }
 zyn = "0.5.4"
