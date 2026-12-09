@@ -45,6 +45,41 @@ struct task_struct {
 	double ratio;
 };
 
+typedef unsigned long long regs_t[2];
+
+/* like arm64: regs is reachable only through anonymous members */
+struct user_pt_regs {
+	unsigned long long regs[31];
+	unsigned long long sp;
+};
+
+struct pt_regs {
+	union {
+		struct user_pt_regs user_regs;
+		struct {
+			unsigned long long regs[31];
+			unsigned long long sp;
+		};
+	};
+	unsigned long long orig_x0;
+	int syscallno;
+	regs_t typed;
+	unsigned char rows[3][4];
+};
+
+/* only a trailing array of length 0 is flexible, like in libbpf */
+struct flex {
+	unsigned int empty[0];
+	int n;
+	struct {
+		int m;
+		unsigned long long inner[];
+	} nested;
+	unsigned long long data[];
+};
+
 /* referenced so that clang emits full definitions, like in the kernel */
 struct task_struct task;
 struct mm_struct mm;
+struct pt_regs pt_regs;
+struct flex flex;

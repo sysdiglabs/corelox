@@ -13,8 +13,8 @@ use super::{Accessor, SourceStruct};
 use crate::error::location;
 
 /// Checks the fields of `s` against the kernel struct of the same name.
-/// Mismatches are errors. Missing structs or members are only warnings,
-/// because other kernels can have them.
+/// Mismatches are errors. Missing structs or members, and array indexes out
+/// of range, are only warnings, because other kernels can have them.
 pub(super) fn check_struct(
     btf: &Btf,
     s: &SourceStruct,
@@ -33,14 +33,19 @@ pub(super) fn check_struct(
 
     // accessors are in the same order as the fields
     for (field, accessor) in s.item.fields.iter().zip(accessors) {
-        let path: Vec<_> = accessor.member.split('.').collect();
+        let path = field.member_path();
+        let path: Vec<_> = path.iter().map(String::as_str).collect();
+        let index = field.member_index();
         let loc = location(&s.path, field.ident.span());
         let field = format!("{name}::{}", field.ident.unraw());
-        match check_member(btf, &kernel, &path, &accessor.ty)? {
+        match check_member(btf, &kernel, &path, index, &accessor.ty)? {
             Ok(()) => {}
             Err(Finding::Missing(member)) => warnings.push(format!(
                 "{loc}: `{field}`: the kernel's `struct {name}` has no member `{member}`"
             )),
+            Err(Finding::OutOfRange(reason)) => {
+                warnings.push(format!("{loc}: `{field}`: {reason}"))
+            }
             Err(Finding::Mismatch(reason)) => {
                 errors.push(format!("{loc}: error: `{field}`: {reason}"))
             }
@@ -52,6 +57,9 @@ pub(super) fn check_struct(
 enum Finding {
     /// The part of the member path that the check found
     Missing(String),
+    /// The index of an array element is out of range, but other kernels
+    /// can have a longer array
+    OutOfRange(String),
     Mismatch(String),
 }
 
@@ -69,13 +77,14 @@ fn check_member(
     btf: &Btf,
     kernel: &Struct,
     path: &[&str],
+    index: Option<u64>,
     ty: &CType,
 ) -> Result<Result<(), Finding>, btf_rs::Error> {
     let mut current = kernel.clone();
     let mut found = None;
     for (i, name) in path.iter().enumerate() {
         let member_path = path[..=i].join(".");
-        let Some(member) = find_member(btf, &current, name)? else {
+        let Some(Found { member, last }) = find_member(btf, &current, name)? else {
             return Ok(Err(Finding::Missing(member_path)));
         };
         if i + 1 < path.len() {
@@ -90,9 +99,9 @@ fn check_member(
                 }
             }
         }
-        found = Some(member);
+        found = Some((member, last));
     }
-    let member = found.expect("non-empty path");
+    let (member, last) = found.expect("non-empty path");
     let member_path = path.join(".");
 
     if member.bitfield_size().is_some_and(|size| size > 0) {
@@ -100,19 +109,73 @@ fn check_member(
             "the kernel's `{member_path}` is a bitfield, which isn't supported"
         ))));
     }
+    let mut kernel_type = btf.resolve_chained_type(&member)?;
+    let mut member_path = member_path;
+    let mut out_of_range = None;
+    if let Some(index) = index {
+        match element(btf, kernel_type, &member_path, index, last)? {
+            Ok((t, reason)) => (kernel_type, out_of_range) = (t, reason),
+            Err(finding) => return Ok(Err(finding)),
+        }
+        member_path = format!("{member_path}[{index}]");
+    }
     let subject = Subject {
         member: member_path,
         elements: false,
     };
-    Ok(compare(btf, btf.resolve_chained_type(&member)?, ty, &subject)?.map_err(Finding::Mismatch))
+    // a wrong Rust type fails on every kernel, so it comes before the range
+    if let Err(reason) = compare(btf, kernel_type, ty, &subject)? {
+        return Ok(Err(Finding::Mismatch(reason)));
+    }
+    Ok(out_of_range.map_or(Ok(()), |reason| Err(Finding::OutOfRange(reason))))
+}
+
+/// The type of the elements of the kernel's `member`, and why `index` is out
+/// of range, if it is. Like libbpf, accepts any index into a flexible array:
+/// an array of length 0 that is the `last` member of its struct.
+fn element(
+    btf: &Btf,
+    member_type: Type,
+    member: &str,
+    index: u64,
+    last: bool,
+) -> Result<Result<(Type, Option<String>), Finding>, btf_rs::Error> {
+    let (typedef, t) = skip_modifiers(btf, member_type)?;
+    let Type::Array(array) = &t else {
+        return Ok(Err(Finding::Mismatch(format!(
+            "the kernel's `{member}` is {}, not an array",
+            describe_kernel(btf, typedef.as_deref(), &t)?
+        ))));
+    };
+    let flexible = array.len() == 0 && last;
+    let out_of_range = if index >= array.len() as u64 && !flexible {
+        Some(format!(
+            "the kernel's `{member}` is {}, so `{member}[{index}]` is out of range",
+            describe_kernel(btf, typedef.as_deref(), &t)?
+        ))
+    } else {
+        None
+    };
+    Ok(Ok((btf.resolve_chained_type(array)?, out_of_range)))
+}
+
+/// A member found by [`find_member`]
+struct Found {
+    member: Member,
+    /// Whether it is the last member of the struct or union that directly
+    /// contains it, which makes an array of length 0 flexible
+    last: bool,
 }
 
 /// Finds a member by name, also in anonymous structs and unions, like libbpf does.
-fn find_member(btf: &Btf, s: &Struct, name: &str) -> Result<Option<Member>, btf_rs::Error> {
-    for member in &s.members {
+fn find_member(btf: &Btf, s: &Struct, name: &str) -> Result<Option<Found>, btf_rs::Error> {
+    for (i, member) in s.members.iter().enumerate() {
         let member_name = btf.resolve_name(member)?;
         if member_name == name {
-            return Ok(Some(member.clone()));
+            return Ok(Some(Found {
+                member: member.clone(),
+                last: i + 1 == s.members.len(),
+            }));
         }
         if member_name.is_empty()
             && let (_, Type::Struct(inner) | Type::Union(inner)) =

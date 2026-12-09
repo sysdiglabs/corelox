@@ -657,6 +657,103 @@ struct pt_regs {
     }
 
     #[test]
+    fn type_check_indexed() {
+        // `regs` is only in an anonymous struct in an anonymous union, like on arm64
+        let (errors, warnings) = check(
+            r#"
+            #[btf]
+            struct pt_regs {
+                syscallno: i32,
+                orig_x0: u64,
+                #[btf(path = "regs[1]")]
+                second: u64,
+                #[btf(path = "regs[30]")]
+                last: u64,
+                #[btf(path = "typed[1]")]
+                typed: u64,
+                #[btf(path = "rows[2]")]
+                row: [u8; 4],
+            }
+            "#,
+        );
+        assert_eq!(errors, [""; 0]);
+        assert_eq!(warnings, [""; 0]);
+
+        let (errors, _) = check(
+            r#"#[btf] struct pt_regs {
+    #[btf(path = "regs[1]")]
+    a: u32,
+    #[btf(path = "orig_x0[0]")]
+    d: u64,
+    #[btf(path = "rows[0]")]
+    e: [u8; 3],
+    #[btf(path = "regs[31]")]
+    f: u32,
+}"#,
+        );
+        assert_eq!(
+            errors,
+            [
+                "a.rs:3:5: error: `pt_regs::a`: the kernel's `regs[1]` is `unsigned long long` (8 bytes, unsigned), but the Rust type is 4 bytes",
+                "a.rs:5:5: error: `pt_regs::d`: the kernel's `orig_x0` is `unsigned long long` (8 bytes, unsigned), not an array",
+                "a.rs:7:5: error: `pt_regs::e`: the kernel's `rows[0]` is an array of 4, but the Rust type is an array of 3",
+                "a.rs:9:5: error: `pt_regs::f`: the kernel's `regs[31]` is `unsigned long long` (8 bytes, unsigned), but the Rust type is 4 bytes",
+            ]
+        );
+
+        let (errors, warnings) = check(
+            r#"#[btf] struct pt_regs {
+    #[btf(path = "regs[31]")]
+    b: u64,
+    #[btf(path = "typed[2]")]
+    c: u64,
+}"#,
+        );
+        assert_eq!(errors, [""; 0]);
+        assert_eq!(
+            warnings,
+            [
+                "a.rs:3:5: `pt_regs::b`: the kernel's `regs` is an array of 31, so `regs[31]` is out of range",
+                "a.rs:5:5: `pt_regs::c`: the kernel's `typed` is an array of 2, so `typed[2]` is out of range",
+            ]
+        );
+
+        let (_, warnings) =
+            check("#[btf] struct pt_regs {\n    #[btf(path = \"nope[1]\")]\n    x: u64,\n}");
+        assert_eq!(
+            warnings,
+            ["a.rs:3:5: `pt_regs::x`: the kernel's `struct pt_regs` has no member `nope`"]
+        );
+    }
+
+    #[test]
+    fn type_check_flexible_array() {
+        let (errors, warnings) = check(
+            r#"
+            #[btf]
+            struct flex {
+                #[btf(path = "data[5]")]
+                data: u64,
+                #[btf(path = "nested.inner[2]")]
+                inner: u64,
+            }
+            "#,
+        );
+        assert_eq!(errors, [""; 0]);
+        assert_eq!(warnings, [""; 0]);
+
+        let (errors, warnings) =
+            check("#[btf] struct flex {\n    #[btf(path = \"empty[0]\")]\n    x: u32,\n}");
+        assert_eq!(errors, [""; 0]);
+        assert_eq!(
+            warnings,
+            [
+                "a.rs:3:5: `flex::x`: the kernel's `empty` is an array of 0, so `empty[0]` is out of range"
+            ]
+        );
+    }
+
+    #[test]
     fn type_check_missing() {
         let (errors, warnings) = check(
             "#[btf] struct task_struct {\n    pid: i32,\n    #[btf(path = \"se.nope\")]\n    nope: u32,\n}\n#[btf] struct nope { x: u32 }",

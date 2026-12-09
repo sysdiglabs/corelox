@@ -42,8 +42,8 @@ pub struct Bindgen {
 /// build-time check finds mismatches earlier and shows source locations,
 /// but it uses only one kernel.
 ///
-/// Mismatches are errors. Missing structs and members are only warnings,
-/// because other kernels can have them.
+/// Mismatches are errors. Missing structs and members, and array indexes out
+/// of range, are only warnings, because other kernels can have them.
 #[derive(Debug, Clone, Default)]
 pub enum TypeCheck {
     /// The BTF of the running kernel (`/sys/kernel/btf/vmlinux`). If it is not
