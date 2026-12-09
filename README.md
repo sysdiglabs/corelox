@@ -116,6 +116,22 @@ with `#[btf(path = "...")]`. The path is a dot-separated path to the C
 member, relative to the struct. The accessors get the name of the Rust
 field. A path with one part only renames the member.
 
+The last part of a path can read one element of an array, with a constant
+index `[N]` up to 65535. The Rust type is then the type of the element:
+
+```rust
+#[btf]
+pub struct pt_regs {
+    /// Only element 1 of `u64 regs[31]`, not the whole array
+    #[btf(path = "regs[1]")]
+    pub second_argument: u64,
+}
+```
+
+Fields can read different elements of the same array if they have the same
+Rust type, or are all pointers. A field cannot read a whole array that
+another field reads an element of.
+
 Each field of a struct must have a name. Structs cannot be generic.
 
 ### Type checks
@@ -141,16 +157,21 @@ two times:
   src/main.rs:18:9: error: `task_struct::pid`: the kernel's `pid` is `pid_t` (4 bytes, signed), but the Rust type is 8 bytes
   ```
 
-  Missing structs and fields cause only warnings, because other kernels can
-  have them. To check for them at runtime, use `has_foo()`.
+  Missing structs and fields, and array indexes out of range, cause only
+  warnings, because other kernels can have them. To check for them at
+  runtime, use `has_foo()`.
 
 corelox does not check signedness for single bytes. In BTF, the kernel's
 `char` is `unsigned char` on some kernels and `signed char` on others.
 Without this exception, a field such as `comm: [u8; 16]` fails on some
 kernels. At load time, corelox also does not check the signedness of array
-elements, because libbpf and aya reject `BPF_FIELD_SIGNED` on an array
-element. The load-time size check and the build-time check still apply to
-arrays. corelox does not support bitfields.
+elements, including fields with a `[N]` path, because libbpf and aya reject
+`BPF_FIELD_SIGNED` on an array element. The load-time size check and the
+build-time check still apply to arrays. For a `[N]` path, the build-time
+check also makes sure that the member is an array, and warns if `N` is out
+of range.
+A flexible array member such as `data[]` accepts any index, like libbpf.
+corelox does not support bitfields.
 
 ## Requirements
 
@@ -188,4 +209,4 @@ library, so bpf-linker cannot load it, but the link still succeeds.
   macro under that name.
 - The source scan does not follow `mod foo;` declarations. The builder inputs
   must include these files, for example through a glob.
-- A path cannot go through pointers or array elements.
+- A path cannot go through pointers, and only its last part can index an array.
