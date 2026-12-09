@@ -441,6 +441,104 @@ struct task_struct {
     }
 
     #[test]
+    fn indexed_paths() {
+        let header = generate(&[(
+            "a.rs",
+            r#"
+            #[btf]
+            struct pt_regs {
+                #[btf(path = "regs[1]")]
+                second: u64,
+                #[btf(path = "regs[3]")]
+                fourth: u64,
+                #[btf(path = "a.b[30]")]
+                nested: u32,
+                #[btf(path = "m[1]")]
+                row: [u8; 4],
+            }
+            "#,
+        )])
+        .unwrap();
+
+        // one array per member, long enough for the largest index
+        assert_eq!(
+            definitions(&header),
+            PREAMBLE.to_owned()
+                + "
+struct pt_regs;
+struct pt_regs__a;
+
+struct pt_regs__a {
+\tunsigned int b[31];
+};
+
+struct pt_regs {
+\tunsigned long long regs[4];
+\tstruct pt_regs__a a;
+\tunsigned char m[2][4];
+};
+"
+        );
+
+        for expected in [
+            "typedef __typeof__(((struct pt_regs *)0)->regs[1]) co_re_pt_regs_second_t;",
+            "->regs[3], BPF_FIELD_BYTE_SIZE) != sizeof(*out)) corelox_size_mismatch(); /* pt_regs::fourth */",
+            "__builtin_preserve_access_index(&((const struct pt_regs *)p)->a.b[30])",
+            "(((typeof(struct pt_regs) *)0)->m[1]), BPF_FIELD_EXISTS)",
+        ] {
+            assert!(header.contains(expected), "{expected}");
+        }
+        // libbpf rejects BPF_FIELD_SIGNED on array elements
+        assert!(!header.contains("BPF_FIELD_SIGNED"));
+    }
+
+    #[test]
+    fn indexed_conflicts() {
+        let src = r#"#[btf] struct S {
+    #[btf(path = "r[0]")]
+    a: u32,
+    #[btf(path = "r[1]")]
+    b: u64,
+    w: [u32; 2],
+    #[btf(path = "w[0]")]
+    c: u32,
+    #[btf(path = "v[0]")]
+    d: u32,
+    #[btf(path = "v")]
+    e: [u32; 1],
+    #[btf(path = "r[0]")]
+    f: u32,
+}"#;
+        assert_eq!(
+            errors(&[("a.rs", src)]),
+            [
+                "a.rs:5:5: error: C member `r[1]` conflicts with another field",
+                "a.rs:8:5: error: C member `w[0]` conflicts with another field",
+                "a.rs:12:5: error: C member `v` conflicts with another field",
+                "a.rs:14:5: error: C member `r[0]` conflicts with another field",
+            ]
+        );
+    }
+
+    #[test]
+    fn indexed_pointers_merge() {
+        let header = generate(&[(
+            "a.rs",
+            r#"
+            #[btf]
+            struct S {
+                #[btf(path = "slots[0]")]
+                a: *const S,
+                #[btf(path = "slots[1]")]
+                b: *const c_void,
+            }
+            "#,
+        )])
+        .unwrap();
+        assert!(header.contains("\tstruct S *slots[2];\n"), "{header}");
+    }
+
+    #[test]
     fn type_checks() {
         let header = generate(&[(
             "a.rs",

@@ -6,7 +6,7 @@ use corelox_parser::syn::ext::IdentExt;
 use corelox_parser::syn::{self, Expr, Lit, PathArguments, Type};
 use corelox_parser::types::{Primitive, PrimitiveKind, Signedness, primitive};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) enum CType {
     Primitive(Primitive),
     /// A struct, by name

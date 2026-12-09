@@ -3,8 +3,8 @@
 mod check;
 mod ctype;
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use askama::Template;
@@ -58,7 +58,18 @@ struct Accessor {
 
 /// A struct member while grouping `#[btf(path)]` fields into nested structs
 enum Member {
-    Field { ty: CType, deps: Vec<usize> },
+    Field {
+        ty: CType,
+        deps: Vec<usize>,
+    },
+    /// An array whose elements are accessed by `[N]` paths
+    Elements {
+        /// The element type
+        ty: CType,
+        /// The indexes used
+        indexes: BTreeSet<u64>,
+        deps: Vec<usize>,
+    },
     Nested(Vec<(String, Member)>),
 }
 
@@ -168,16 +179,28 @@ fn members(
         };
 
         let path = field.member_path();
-        let member = path.join(".");
+        let index = field.member_index();
+        let member = match index {
+            Some(index) => format!("{}[{index}]", path.join(".")),
+            None => path.join("."),
+        };
         accessors.push(Accessor {
             name: field.ident.unraw().to_string(),
             member: member.clone(),
             ty: ty.clone(),
-            signedness_check: ty.signedness_check(),
+            // libbpf and aya reject BPF_FIELD_SIGNED on array elements
+            signedness_check: index.is_none().then(|| ty.signedness_check()).flatten(),
         });
-        let field_member = Member::Field {
-            ty,
-            deps: mapper.deps,
+        let field_member = match index {
+            Some(index) => Member::Elements {
+                ty,
+                indexes: BTreeSet::from([index]),
+                deps: mapper.deps,
+            },
+            None => Member::Field {
+                ty,
+                deps: mapper.deps,
+            },
         };
         if insert(&mut members, &path, field_member).is_err() {
             errors.push(format!(
@@ -190,11 +213,29 @@ fn members(
 }
 
 /// Inserts `field` at `path`. Also creates the necessary nested members.
+/// Distinct elements of the same type merge into one array.
 /// If the path is already in use or goes through a non-nested member, fails.
 fn insert(members: &mut Vec<(String, Member)>, path: &[String], field: Member) -> Result<(), ()> {
     let (first, rest) = path.split_first().expect("non-empty path");
     let existing = members.iter_mut().find(|(name, _)| name == first);
     match (existing, rest.is_empty()) {
+        (Some((_, Member::Elements { ty, indexes, deps })), true) => {
+            let Member::Elements {
+                ty: new_ty,
+                indexes: new_indexes,
+                deps: new_deps,
+            } = field
+            else {
+                return Err(());
+            };
+            // pointer accessors read `const void *`, so any pointers merge
+            let same_type = *ty == new_ty || (ty.is_pointer() && new_ty.is_pointer());
+            if !same_type || !indexes.is_disjoint(&new_indexes) {
+                return Err(());
+            }
+            indexes.extend(new_indexes);
+            deps.extend(new_deps);
+        }
         (None, true) => members.push((first.clone(), field)),
         (None, false) => {
             let mut nested = Vec::new();
@@ -225,6 +266,18 @@ fn flatten(
             Member::Field { ty, deps: d } => {
                 deps.extend(d);
                 fields.push(CField { name: member, ty });
+            }
+            Member::Elements {
+                ty,
+                indexes,
+                deps: d,
+            } => {
+                deps.extend(d);
+                let largest = indexes.last().expect("at least one index");
+                fields.push(CField {
+                    name: member,
+                    ty: CType::Array(Box::new(ty), largest + 1),
+                });
             }
             Member::Nested(members) => {
                 let nested_name = format!("{name}__{member}");
