@@ -17,6 +17,7 @@ pub struct BtfStruct {}
 pub struct BtfField {
     /// Path of the C member this field maps to, relative to the struct.
     /// For example, `"se.vruntime"` for a member of an embedded struct.
+    /// The last part can index an array, for example `"regs[1]"`.
     /// Defaults to the field name.
     #[zyn(default)]
     pub path: Option<String>,
@@ -58,17 +59,42 @@ impl BtfField {
     pub fn from_field(field: &Field) -> zyn::Result<Self> {
         let attr = Self::from_args(&btf_args(&field.attrs)?)?;
         if let Some(path) = &attr.path
-            && !path.split('.').all(is_c_ident)
+            && split_index(path).is_none()
         {
             let btf_attr = field.attrs.iter().find(|a| is_btf_attr(a));
             return Err(zyn::mark::error(format!(
-                "invalid path `{path}`: expected C identifiers separated by dots"
+                "invalid path `{path}`: expected C identifiers separated by dots, optionally ending in [N] with N up to 65535"
             ))
             .span(btf_attr.expect("path comes from #[btf]").span())
             .build());
         }
         Ok(attr)
     }
+}
+
+/// Splits a path into its dot-separated C identifiers and the index of its
+/// optional trailing `[N]`. Returns `None` if the path is invalid.
+fn split_index(path: &str) -> Option<(&str, Option<u64>)> {
+    let (idents, index) = match path.strip_suffix(']') {
+        Some(rest) => {
+            let (idents, digits) = rest.rsplit_once('[')?;
+            (idents, Some(parse_index(digits)?))
+        }
+        None => (path, None),
+    };
+    idents.split('.').all(is_c_ident).then_some((idents, index))
+}
+
+/// Parses a decimal index without sign or leading zeros, because C reads
+/// `010` as octal. Limited to `u16`, enough for a 64 KiB page of bytes, so
+/// that the generated array stays far below the 32-bit BTF member offsets.
+fn parse_index(digits: &str) -> Option<u64> {
+    let canonical =
+        digits.bytes().all(|b| b.is_ascii_digit()) && (digits == "0" || !digits.starts_with('0'));
+    canonical
+        .then(|| digits.parse::<u16>().ok())
+        .flatten()
+        .map(u64::from)
 }
 
 fn is_c_ident(s: &str) -> bool {
@@ -108,11 +134,25 @@ pub struct BtfItemField {
 
 impl BtfItemField {
     /// The C member path of this field: `path` split at dots, or the field name.
+    /// Does not include the index of a path ending in `[N]`, see [`Self::member_index`].
     pub fn member_path(&self) -> Vec<String> {
         match &self.attr.path {
-            Some(path) => path.split('.').map(str::to_owned).collect(),
+            Some(path) => {
+                let idents = split_index(path).map_or(path.as_str(), |(idents, _)| idents);
+                idents.split('.').map(str::to_owned).collect()
+            }
             None => vec![self.ident.unraw().to_string()],
         }
+    }
+
+    /// The `N` of a path ending in `[N]`: the field is element `N` of the
+    /// array at [`Self::member_path`]. Otherwise, `None`.
+    pub fn member_index(&self) -> Option<u64> {
+        self.attr
+            .path
+            .as_deref()
+            .and_then(split_index)
+            .and_then(|(_, index)| index)
     }
 }
 
@@ -246,7 +286,10 @@ mod tests {
 
     #[test]
     fn invalid_path_is_err() {
-        for path in ["", ".", "a.", ".a", "a..b", "a.1b", "a-b", "a[0]", "a->b"] {
+        for path in [
+            "", ".", "a.", ".a", "a..b", "a.1b", "a-b", "a->b", "a[0].b", "a[]", "a[-1]", "a[0x1]",
+            "a[+1]", "a[01]", "a[65536]", "a[1", "a[1]]", "a [1]", "a[ 1]", "[1]", "a[1][2]",
+        ] {
             let src = format!(r#"#[btf(path = "{path}")] x: u32"#);
             assert!(BtfField::from_field(&field(&src)).is_err(), "{path}");
         }
@@ -261,6 +304,20 @@ mod tests {
         .unwrap();
         let paths: Vec<_> = item.fields.iter().map(BtfItemField::member_path).collect();
         assert_eq!(paths, [vec!["type"], vec!["a", "b_1", "_c"], vec!["y"]]);
+        assert!(item.fields.iter().all(|f| f.member_index().is_none()));
+    }
+
+    #[test]
+    fn field_path_with_index() {
+        let item = BtfItem::from_item(&item(
+            r#"#[btf] struct Foo { #[btf(path = "regs[1]")] a: u64, #[btf(path = "a.b[30]")] b: u32, #[btf(path = "r[65535]")] c: u32 }"#,
+        ))
+        .unwrap()
+        .unwrap();
+        let paths: Vec<_> = item.fields.iter().map(BtfItemField::member_path).collect();
+        assert_eq!(paths, [vec!["regs"], vec!["a", "b"], vec!["r"]]);
+        let indexes: Vec<_> = item.fields.iter().map(BtfItemField::member_index).collect();
+        assert_eq!(indexes, [Some(1), Some(30), Some(65535)]);
     }
 
     fn item(src: &str) -> ItemStruct {

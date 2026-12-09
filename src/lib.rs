@@ -602,7 +602,9 @@ struct task_struct {
         let src = "#[btf] struct S {\n    #[btf(path = \"a->b\")]\n    x: u32,\n}";
         assert_eq!(
             errors(&[("a.rs", src)]),
-            ["a.rs:2:5: error: invalid path `a->b`: expected C identifiers separated by dots"]
+            [
+                "a.rs:2:5: error: invalid path `a->b`: expected C identifiers separated by dots, optionally ending in [N] with N up to 65535"
+            ]
         );
     }
 
