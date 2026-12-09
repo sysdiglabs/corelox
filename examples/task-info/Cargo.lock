@@ -268,7 +268,7 @@ dependencies = [
 
 [[package]]
 name = "corelox"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "corelox-parser",
  "zyn",
@@ -276,7 +276,7 @@ dependencies = [
 
 [[package]]
 name = "corelox-build"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "askama",
  "bindgen",
@@ -288,7 +288,7 @@ dependencies = [
 
 [[package]]
 name = "corelox-parser"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "zyn",
 ]
@@ -543,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "task-info"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "aya-ebpf",
  "corelox",

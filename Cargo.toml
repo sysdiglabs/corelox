@@ -1,6 +1,6 @@
 [package]
 name = "corelox-build"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "CO-RE relocations: build.rs hooks"
 license = "MIT"
@@ -10,6 +10,6 @@ repository = "https://github.com/sysdiglabs/corelox"
 askama = "0.16.1"
 bindgen = { version = "0.73.2", features = ["experimental"] }
 btf-rs = "2"
-corelox-parser = { version = "0.1.1", path = "corelox-parser" }
+corelox-parser = { version = "0.1.2", path = "corelox-parser" }
 glob = "0.3"
 proc-macro2 = { version = "1", features = ["span-locations"] }
