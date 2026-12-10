@@ -67,7 +67,7 @@ fn bindgen() {
     let dir = tmp_dir("bindgen");
     fs::write(
         dir.join("src/a.rs"),
-        r#"#[btf] struct task { pid: i32, parent: *const task, #[btf(path = "c")] comm: [u8; 16] }"#,
+        r#"#[btf] struct task { pid: i32, parent: *const task, #[btf(path = "c")] comm: [u8; 16], #[btf(path = "regs[1]")] second: u64 }"#,
     )
     .unwrap();
 
@@ -85,6 +85,8 @@ fn bindgen() {
         "#[link_name = \"co_re_task_parent__extern\"]",
         "pub fn co_re_task_parent(\n        p: *const core::ffi::c_void,\n        out: *mut co_re_task_parent_t,\n    ) -> core::ffi::c_long;",
         "pub fn co_re_task_has_comm() -> bool;",
+        "pub type co_re_task_second_t = core::ffi::c_ulonglong;",
+        "pub fn co_re_task_has_second() -> bool;",
     ] {
         assert!(bindings.contains(expected), "{expected}\n\n{bindings}");
     }
