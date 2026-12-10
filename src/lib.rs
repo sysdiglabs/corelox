@@ -539,6 +539,45 @@ struct pt_regs {
     }
 
     #[test]
+    fn indexed_struct_elements() {
+        let header = generate(&[(
+            "a.rs",
+            r#"
+            #[btf]
+            struct outer {
+                #[btf(path = "items[0]")]
+                a: inner,
+                #[btf(path = "items[2]")]
+                b: inner,
+            }
+            #[btf]
+            struct inner {
+                v: u32,
+            }
+            "#,
+        )])
+        .unwrap();
+
+        // `inner` comes first, because `outer` contains an array of it
+        assert_eq!(
+            definitions(&header),
+            PREAMBLE.to_owned()
+                + "
+struct outer;
+struct inner;
+
+struct inner {
+\tunsigned int v;
+};
+
+struct outer {
+\tstruct inner items[3];
+};
+"
+        );
+    }
+
+    #[test]
     fn type_checks() {
         let header = generate(&[(
             "a.rs",
